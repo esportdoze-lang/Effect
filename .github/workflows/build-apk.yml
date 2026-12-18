@@ -1,105 +1,127 @@
+
 name: Build EffectCraft Android APK
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
-    paths:
-      - '**.zip'
-      - 'apps/effectcraft-android/**'
-      - 'apps/effectcraft-web/**'
-      - 'crates/**'
-      - 'tools/**'
-      - 'xtask/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
+    branches:
+      - main
+      - master
 
 permissions:
   contents: read
 
-concurrency:
-  group: effectcraft-android-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  CARGO_TERM_COLOR: always
-  RUSTFLAGS: -C debuginfo=0
-
 jobs:
-  build-apk:
-    name: Build Android debug APK
+  build:
+    name: Build EffectCraft APK
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: "-C debuginfo=0"
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unpack uploaded EffectCraft source archive (if present)
+      - name: Find and extract EffectCraft ZIP
         shell: bash
         run: |
           set -euo pipefail
+
           archive=$(find . -maxdepth 1 -type f -iname '*.zip' ! -name 'node_modules.zip' | head -n 1 || true)
+
           if [[ -n "$archive" ]]; then
+            echo "Found archive: $archive"
+
             mkdir -p /tmp/effectcraft-source
             unzip -q "$archive" -d /tmp/effectcraft-source
-            source_root=$(find /tmp/effectcraft-source -maxdepth 3 -name Cargo.toml -type f | head -n 1 | xargs dirname)
-            test -n "$source_root"
+
+            source_root=""
+
+            while IFS= read -r cargo_file; do
+              candidate=$(dirname "$cargo_file")
+
+              if [[ -f "$candidate/apps/effectcraft-android/capacitor.config.ts" ]]; then
+                source_root="$candidate"
+                break
+              fi
+            done < <(find /tmp/effectcraft-source -name Cargo.toml -type f)
+
+            if [[ -z "$source_root" ]]; then
+              echo "::error::EffectCraft project root was not found."
+              find /tmp/effectcraft-source -maxdepth 5 -type f | head -100
+              exit 1
+            fi
+
+            echo "Project root: $source_root"
             cp -a "$source_root"/. "$GITHUB_WORKSPACE"/
+          else
+            echo "No ZIP found. Using checked-out repository."
           fi
+
           test -f Cargo.toml
           test -f apps/effectcraft-android/capacitor.config.ts
+          test -f apps/effectcraft-android/package.json
 
-      - name: Install Java 21
+          echo "EffectCraft source verified."
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: "17"
 
       - name: Install Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install Android platform packages
-        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+      - name: Install Rust WASM target
+        run: rustup target add wasm32-unknown-unknown
 
-      - name: Install Rust and WebAssembly target
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
+      - name: Install wasm-pack
+        run: |
+          cargo install wasm-pack --locked
 
-      - name: Cache Rust builds
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install wasm-bindgen CLI
-        run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
-
-      - name: Build EffectCraft WebAssembly app
-        run: cargo xtask web
-
-      - name: Install Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Install Capacitor dependencies
+      - name: Install Android project dependencies
         working-directory: apps/effectcraft-android
-        run: npm install --no-audit --no-fund
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
 
-      - name: Generate Android project
+      - name: Build web application
         working-directory: apps/effectcraft-android
-        run: npx cap add android
+        run: npm run build --if-present
 
-      - name: Sync mobile web app
+      - name: Prepare Capacitor Android project
         working-directory: apps/effectcraft-android
-        run: npx cap sync android
+        run: |
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
 
-      - name: Assemble debug APK
+          npx cap sync android
+
+      - name: Build debug APK
         working-directory: apps/effectcraft-android/android
-        run: ./gradlew assembleDebug --no-daemon
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
 
-      - name: Upload installable APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: EffectCraft-Android-APK
-          path: apps/effectcraft-android/android/app/build/outputs/apk/debug/app-debug.apk
+          path: apps/effectcraft-android/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14

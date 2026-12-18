@@ -1,0 +1,59 @@
+name: Build EffectCraft Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Auto-unzip archive
+        run: |
+          if [ -f "effectcraft-mobile.zip" ]; then
+            echo "Extracting effectcraft-mobile.zip..."
+            unzip -o effectcraft-mobile.zip -d .
+          elif ls *.zip 1> /dev/null 2>&1; then
+            ZIP_FILE=$(ls *.zip | head -n 1)
+            echo "Extracting $ZIP_FILE..."
+            unzip -o "$ZIP_FILE" -d .
+          else
+            echo "No .zip file found in repository root."
+            exit 1
+          fi
+          ls -la
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install dependencies & add Android platform
+        run: |
+          npm install
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EffectCraft-Mobile-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
